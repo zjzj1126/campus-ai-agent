@@ -1,136 +1,133 @@
 import javafx.application.Application;
+import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.*;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
+import javafx.scene.input.Clipboard;
+import javafx.scene.input.ClipboardContent;
 import javafx.scene.layout.*;
+import javafx.stage.DirectoryChooser;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.*;
+import java.io.File;
+import java.io.FileWriter;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 public class App extends Application {
 
-    // 全局状态
-    private List<File> uploadedImages = new ArrayList<>();
-    private String description = "";
-    private String selectedPlatform = "小红书"; // 默认
-    private String generatedContent = "";
+    private final List<File> uploadedImages = new ArrayList<>();
+    private final List<String> contentVariants = new ArrayList<>();
 
-    // 界面组件（跨场景需要引用）
+    private String description = "";
+    private String selectedPlatform = "小红书";
+    private String selectedTone = "校园口语风";
+    private String selectedAudience = "学生党";
+    private String sellingPoints = "";
+    private String generatedContent = "";
+    private boolean manualMode = false;
+
     private StackPane root;
     private VBox uploadView;
     private VBox styleView;
     private VBox resultView;
 
-    // 图片预览容器
-    private HBox imagePreviewBox;
+    private FlowPane imagePreviewBox;
+    private TextArea descArea;
+    private TextArea sellingPointArea;
+    private TextArea manualDraftArea;
+    private TextArea resultArea;
+    private Label hashtagLabel;
+    private Label statusLabel;
+    private ComboBox<String> variantCombo;
+    private Button generateBtn;
 
     @Override
     public void start(Stage primaryStage) {
         root = new StackPane();
         root.setStyle("-fx-background-color: #f8f9fa;");
 
-        // 创建三个视图
         uploadView = createUploadView(primaryStage);
         styleView = createStyleView(primaryStage);
         resultView = createResultView(primaryStage);
 
-        // 默认显示上传视图
         root.getChildren().add(uploadView);
 
-        Scene scene = new Scene(root, 420, 780); // 类似手机尺寸
+        Scene scene = new Scene(root, 460, 820);
         primaryStage.setTitle("校旁种草AI");
         primaryStage.setScene(scene);
         primaryStage.show();
+        refreshImagePreview();
     }
 
-    // ---------- 上传素材视图 ----------
     private VBox createUploadView(Stage stage) {
-        VBox vbox = new VBox(20);
-        vbox.setPadding(new Insets(20));
-        vbox.setAlignment(Pos.TOP_CENTER);
+        VBox vbox = createPage();
+        Label title = pageTitle("校旁种草AI · 校园周边内容种草代运营工具");
+        Label uploadLabel = sectionTitle("1. 上传素材");
+        Label hint = hint("上传菜品/店铺照片，并补充商家卖点，AI 会生成更贴近校园场景的种草内容。");
 
-        Label title = new Label("校旁种草AI · 校园周边内容种草代运营工具");
-        title.setStyle("-fx-font-size: 18px; -fx-font-weight: bold;");
-
-        Label uploadLabel = new Label("上传素材");
-        uploadLabel.setStyle("-fx-font-size: 16px; -fx-font-weight: bold;");
-
-        Label hint = new Label("上传你的菜品/店铺照片");
-        hint.setStyle("-fx-font-size: 14px; -fx-text-fill: #6c757d;");
-
-        // 图片预览区
-        imagePreviewBox = new HBox(10);
+        imagePreviewBox = new FlowPane(10, 10);
         imagePreviewBox.setAlignment(Pos.CENTER);
-        imagePreviewBox.setPrefHeight(150);
-        imagePreviewBox.setStyle("-fx-border-color: #dee2e6; -fx-border-radius: 8; -fx-padding: 10;");
+        imagePreviewBox.setPrefHeight(180);
+        imagePreviewBox.setStyle("-fx-border-color: #dee2e6; -fx-border-radius: 8; -fx-padding: 12; -fx-background-color: white;");
 
-        // ======== 修改开始 ========
         Button addImageBtn = new Button("添加相册图片");
         addImageBtn.setOnAction(e -> {
-            // 强制窗口前置，避免对话框被遮挡
             stage.toFront();
             FileChooser fileChooser = new FileChooser();
-            fileChooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("Images", "*.png", "*.jpg", "*.jpeg"));
-            // 设置初始目录为系统的“图片”文件夹（若不存在则使用用户目录）
-            File pictureDir = new File(System.getProperty("user.home") + "/Pictures");
-            if (pictureDir.exists()) {
-                fileChooser.setInitialDirectory(pictureDir);
-            } else {
-                fileChooser.setInitialDirectory(new File(System.getProperty("user.home")));
-            }
+            fileChooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("图片文件", "*.png", "*.jpg", "*.jpeg", "*.webp"));
+            File pictureDir = new File(System.getProperty("user.home"), "Pictures");
+            fileChooser.setInitialDirectory(pictureDir.exists() ? pictureDir : new File(System.getProperty("user.home")));
             List<File> files = fileChooser.showOpenMultipleDialog(stage);
             if (files != null) {
                 uploadedImages.addAll(files);
                 refreshImagePreview();
             }
         });
-        // ======== 修改结束 ========
 
-        Button deleteBtn = new Button("删除当前图片");
-        deleteBtn.setOnAction(e -> {
-            if (!uploadedImages.isEmpty()) {
-                uploadedImages.remove(uploadedImages.size() - 1);
-                refreshImagePreview();
-            }
+        Button clearBtn = new Button("清空图片");
+        clearBtn.setOnAction(e -> {
+            uploadedImages.clear();
+            refreshImagePreview();
         });
 
-        HBox buttonBox = new HBox(10, addImageBtn, deleteBtn);
+        HBox buttonBox = new HBox(10, addImageBtn, clearBtn);
         buttonBox.setAlignment(Pos.CENTER);
 
-        // 输入框
-        TextArea descArea = new TextArea();
-        descArea.setPromptText("简单写两句~比如北门新开肥牛饭，平价大碗");
-        descArea.setPrefRowCount(3);
+        descArea = new TextArea();
+        descArea.setPromptText("例如：北门新开肥牛饭，15 元大碗，离宿舍近，下课可冲");
+        descArea.setPrefRowCount(4);
         descArea.setWrapText(true);
         descArea.textProperty().addListener((obs, old, val) -> description = val);
 
-        Button nextBtn = new Button("下一步");
-        nextBtn.setStyle("-fx-background-color: #007bff; -fx-text-fill: white; -fx-font-size: 16px;");
-        nextBtn.setPrefWidth(200);
+        Button nextBtn = primaryButton("下一步：选择风格", "#007bff");
         nextBtn.setOnAction(e -> {
             if (description.trim().isEmpty()) {
-                showAlert("请输入菜品描述");
+                showAlert("请输入菜品或店铺描述");
                 return;
             }
             if (uploadedImages.isEmpty()) {
                 showAlert("请至少上传一张图片");
                 return;
             }
-            // 切换到风格选择
-            root.getChildren().clear();
-            root.getChildren().add(styleView);
+            showView(styleView);
         });
 
         vbox.getChildren().addAll(title, uploadLabel, hint, imagePreviewBox, buttonBox, descArea, nextBtn);
@@ -138,264 +135,359 @@ public class App extends Application {
     }
 
     private void refreshImagePreview() {
-        imagePreviewBox.getChildren().clear();
-        int count = 0;
-        for (File f : uploadedImages) {
-            if (count >= 4) break;
-            try {
-                Image img = new Image(f.toURI().toString(), 80, 80, true, true);
-                ImageView iv = new ImageView(img);
-                imagePreviewBox.getChildren().add(iv);
-                count++;
-            } catch (Exception e) {
-                // 忽略
-            }
+        if (imagePreviewBox == null) {
+            return;
         }
+        imagePreviewBox.getChildren().clear();
         if (uploadedImages.isEmpty()) {
-            Label placeholder = new Label("暂无图片");
-            placeholder.setStyle("-fx-text-fill: #adb5bd;");
+            Label placeholder = hint("暂无图片，建议上传 1-6 张菜品、门头、菜单或环境图");
             imagePreviewBox.getChildren().add(placeholder);
+            return;
+        }
+        for (File file : uploadedImages) {
+            VBox card = new VBox(6);
+            card.setAlignment(Pos.CENTER);
+            ImageView imageView = new ImageView(new Image(file.toURI().toString(), 92, 92, true, true));
+            Label name = new Label(shortName(file.getName(), 12));
+            name.setStyle("-fx-font-size: 11px; -fx-text-fill: #495057;");
+            Button remove = new Button("移除");
+            remove.setStyle("-fx-font-size: 11px;");
+            remove.setOnAction(e -> {
+                uploadedImages.remove(file);
+                refreshImagePreview();
+            });
+            card.getChildren().addAll(imageView, name, remove);
+            imagePreviewBox.getChildren().add(card);
         }
     }
 
-    // ---------- 选择风格视图 ----------
     private VBox createStyleView(Stage stage) {
-        VBox vbox = new VBox(20);
-        vbox.setPadding(new Insets(20));
-        vbox.setAlignment(Pos.TOP_CENTER);
+        VBox vbox = createPage();
+        Label title = pageTitle("校旁种草AI · 校园周边内容种草代运营工具");
+        Label styleLabel = sectionTitle("2. 选择风格");
 
-        Label title = new Label("校秀种草AI · 校园周边内容种草代运营工具");
-        title.setStyle("-fx-font-size: 18px; -fx-font-weight: bold;");
-
-        Label styleLabel = new Label("选择宣传风格");
-        styleLabel.setStyle("-fx-font-size: 16px; -fx-font-weight: bold;");
-
-        Label subLabel = new Label("想发哪里？");
-        subLabel.setStyle("-fx-font-size: 14px; -fx-text-fill: #6c757d;");
-
-        // 平台按钮
-        ToggleGroup group = new ToggleGroup();
-        RadioButton rbXHS = new RadioButton("小红书");
-        rbXHS.setToggleGroup(group);
-        rbXHS.setSelected(true);
-        RadioButton rbDZDP = new RadioButton("大众点评");
-        rbDZDP.setToggleGroup(group);
-        RadioButton rbDY = new RadioButton("抖音短视频");
-        rbDY.setToggleGroup(group);
-
-        HBox platformBox = new HBox(20, rbXHS, rbDZDP, rbDY);
+        ToggleGroup platformGroup = new ToggleGroup();
+        RadioButton rbXhs = platformRadio("小红书", platformGroup, true);
+        RadioButton rbDzdp = platformRadio("大众点评", platformGroup, false);
+        RadioButton rbDy = platformRadio("抖音短视频", platformGroup, false);
+        HBox platformBox = new HBox(16, rbXhs, rbDzdp, rbDy);
         platformBox.setAlignment(Pos.CENTER);
 
-        // 新增平台（模拟）
-        Label newPlatform = new Label("新增平台");
-        newPlatform.setStyle("-fx-text-fill: #007bff; -fx-underline: true;");
-        newPlatform.setOnMouseClicked(e -> showAlert("暂未开放，敬请期待"));
+        ComboBox<String> toneBox = new ComboBox<>();
+        toneBox.getItems().addAll("校园口语风", "真实探店风", "性价比安利风", "短视频爆款风");
+        toneBox.setValue(selectedTone);
+        toneBox.valueProperty().addListener((obs, old, val) -> selectedTone = val);
 
-        // 其他选项（原型中有“自主编辑文案脚本”和“AI模型辅助编辑脚本”）
-        CheckBox ckManual = new CheckBox("自主编辑文案脚本");
-        CheckBox ckAI = new CheckBox("AI模型辅助编辑脚本");
-        ckAI.setSelected(true);
+        ComboBox<String> audienceBox = new ComboBox<>();
+        audienceBox.getItems().addAll("学生党", "情侣约会", "社团聚餐", "考研/自习人群", "新生探校");
+        audienceBox.setValue(selectedAudience);
+        audienceBox.valueProperty().addListener((obs, old, val) -> selectedAudience = val);
 
-        // 生成按钮
-        Button generateBtn = new Button("立即生成内容");
-        generateBtn.setStyle("-fx-background-color: #28a745; -fx-text-fill: white; -fx-font-size: 16px;");
-        generateBtn.setPrefWidth(200);
-        generateBtn.setOnAction(e -> {
-            // 获取选中的平台
-            RadioButton selected = (RadioButton) group.getSelectedToggle();
-            if (selected != null) {
-                selectedPlatform = selected.getText();
-            }
-            // 调用 AI
-            callDeepSeekAPI(description, selectedPlatform, result -> {
-                generatedContent = result;
-                // 切换到结果视图
-                root.getChildren().clear();
-                root.getChildren().add(resultView);
-                // 更新结果视图内容
-                updateResultView();
-            });
+        sellingPointArea = new TextArea();
+        sellingPointArea.setPromptText("补充卖点：如人均价格、离哪个校门近、招牌菜、优惠、营业时间等");
+        sellingPointArea.setPrefRowCount(3);
+        sellingPointArea.setWrapText(true);
+        sellingPointArea.textProperty().addListener((obs, old, val) -> sellingPoints = val);
+
+        CheckBox manualCheck = new CheckBox("我想先手写草稿，再让 AI 润色");
+        manualDraftArea = new TextArea();
+        manualDraftArea.setPromptText("可选：粘贴你已有的文案/脚本，AI 会保留核心意思并优化表达");
+        manualDraftArea.setPrefRowCount(4);
+        manualDraftArea.setWrapText(true);
+        manualDraftArea.setDisable(true);
+        manualCheck.selectedProperty().addListener((obs, old, val) -> {
+            manualMode = val;
+            manualDraftArea.setDisable(!val);
         });
 
-        vbox.getChildren().addAll(title, styleLabel, subLabel, platformBox, newPlatform,
-                new Label(" "), ckManual, ckAI, generateBtn);
+        statusLabel = hint("");
+        generateBtn = primaryButton("立即生成 3 个方案", "#28a745");
+        generateBtn.setOnAction(e -> {
+            RadioButton selected = (RadioButton) platformGroup.getSelectedToggle();
+            selectedPlatform = selected == null ? selectedPlatform : selected.getText();
+            generateContent(false);
+        });
+
+        Button backBtn = new Button("返回上传");
+        backBtn.setOnAction(e -> showView(uploadView));
+
+        vbox.getChildren().addAll(title, styleLabel, hint("想发哪里？选择平台、语气和目标人群。"), platformBox,
+                labeled("文案语气", toneBox), labeled("目标人群", audienceBox), sellingPointArea,
+                manualCheck, manualDraftArea, generateBtn, statusLabel, backBtn);
         return vbox;
     }
 
-    // ---------- 生成结果视图 ----------
-    private VBox resultViewInstance;
-    private TextArea resultArea;
-    private Label hashtagLabel;
-
     private VBox createResultView(Stage stage) {
-        VBox vbox = new VBox(15);
-        vbox.setPadding(new Insets(20));
-        vbox.setAlignment(Pos.TOP_CENTER);
+        VBox vbox = createPage();
+        Label title = pageTitle("校旁种草AI · 校园周边内容种草代运营工具");
+        Label resultTitle = sectionTitle("3. 生成与下载");
 
-        Label title = new Label("校旁种草AI · 校园周边内容种草代运营工具");
-        title.setStyle("-fx-font-size: 18px; -fx-font-weight: bold;");
+        variantCombo = new ComboBox<>();
+        variantCombo.setPrefWidth(240);
+        variantCombo.setOnAction(e -> {
+            int index = variantCombo.getSelectionModel().getSelectedIndex();
+            if (index >= 0 && index < contentVariants.size()) {
+                generatedContent = contentVariants.get(index);
+                updateResultView();
+            }
+        });
 
-        Label resultTitle = new Label("已为你生成以下内容");
-        resultTitle.setStyle("-fx-font-size: 16px; -fx-font-weight: bold;");
-
-        // 结果显示区（文案）
         resultArea = new TextArea();
         resultArea.setWrapText(true);
-        resultArea.setPrefRowCount(10);
-        resultArea.setEditable(false);
+        resultArea.setPrefRowCount(14);
         resultArea.setStyle("-fx-font-size: 14px;");
+        resultArea.textProperty().addListener((obs, old, val) -> generatedContent = val);
 
-        // 标签显示
         hashtagLabel = new Label();
+        hashtagLabel.setWrapText(true);
         hashtagLabel.setStyle("-fx-text-fill: #007bff; -fx-font-size: 12px;");
 
-        // 左滑/右滑提示（模拟）
-        Label swipeHint = new Label("左滑/右滑（示例）");
-        swipeHint.setStyle("-fx-text-fill: #adb5bd; -fx-font-size: 12px;");
-
-        // 按钮行
-        Button confirmBtn = new Button("确认选择");
-        confirmBtn.setStyle("-fx-background-color: #007bff; -fx-text-fill: white;");
+        Button copyBtn = new Button("复制文案");
+        copyBtn.setOnAction(e -> copyToClipboard(generatedContent));
+        Button saveBtn = new Button("保存草稿");
+        saveBtn.setOnAction(e -> {
+            saveContentToFile();
+            showAlert("已追加保存到用户目录 campus_ai_saved.txt");
+        });
         Button regenBtn = new Button("重新生成");
-        regenBtn.setStyle("-fx-background-color: #ffc107; -fx-text-fill: black;");
-        Button shareBtn = new Button("分享");
-        Button downloadBtn = new Button("下载");
-        Button backBtn = new Button("返回");
+        regenBtn.setOnAction(e -> generateContent(true));
+        Button downloadBtn = primaryButton("下载完整素材包", "#007bff");
+        downloadBtn.setOnAction(e -> downloadPackage(stage));
+        Button backBtn = new Button("返回修改风格");
+        backBtn.setOnAction(e -> showView(styleView));
 
-        HBox btnBox = new HBox(10, confirmBtn, regenBtn, shareBtn, downloadBtn, backBtn);
+        FlowPane btnBox = new FlowPane(10, 10, copyBtn, saveBtn, regenBtn, downloadBtn, backBtn);
         btnBox.setAlignment(Pos.CENTER);
 
-        confirmBtn.setOnAction(e -> {
-            // 保存到文件或提示
-            saveContentToFile();
-            showAlert("内容已保存！");
-        });
-        regenBtn.setOnAction(e -> {
-            // 重新调用生成
-            callDeepSeekAPI(description, selectedPlatform, result -> {
-                generatedContent = result;
-                updateResultView();
-            });
-        });
-        shareBtn.setOnAction(e -> showAlert("分享功能暂未开放"));
-        downloadBtn.setOnAction(e -> downloadContent());
-        backBtn.setOnAction(e -> {
-            root.getChildren().clear();
-            root.getChildren().add(uploadView);
-        });
-
-        vbox.getChildren().addAll(title, resultTitle, resultArea, hashtagLabel, swipeHint, btnBox);
-        resultViewInstance = vbox;
+        vbox.getChildren().addAll(title, resultTitle, labeled("方案选择", variantCombo), resultArea, hashtagLabel, btnBox);
         return vbox;
+    }
+
+    private void generateContent(boolean regenerate) {
+        generateBtn.setDisable(true);
+        statusLabel.setText(regenerate ? "正在重新生成，请稍候..." : "AI 正在生成 3 个方案，请稍候...");
+        callDeepSeekAPI(description, selectedPlatform, result -> {
+            contentVariants.clear();
+            contentVariants.addAll(parseVariants(result));
+            if (contentVariants.isEmpty()) {
+                contentVariants.add(result);
+            }
+            generatedContent = contentVariants.get(0);
+            variantCombo.getItems().setAll(buildVariantNames(contentVariants.size()));
+            variantCombo.getSelectionModel().selectFirst();
+            updateResultView();
+            generateBtn.setDisable(false);
+            statusLabel.setText("");
+            showView(resultView);
+        });
     }
 
     private void updateResultView() {
-        if (resultArea != null) {
-            // 解析内容，假设生成内容包含文案和标签（用“#”分隔）
-            String[] parts = generatedContent.split("(?=#)");
-            String text = parts.length > 0 ? parts[0] : generatedContent;
-            String tags = parts.length > 1 ? generatedContent.substring(text.length()) : "";
-            resultArea.setText(text);
-            hashtagLabel.setText(tags);
+        if (resultArea == null) {
+            return;
         }
+        resultArea.setText(generatedContent);
+        String tags = extractTags(generatedContent);
+        hashtagLabel.setText(tags.isEmpty() ? "提示：可直接编辑上方文案后复制或下载。" : tags);
     }
 
-    // ---------- DeepSeek API 调用 ----------
-    private void callDeepSeekAPI(String description, String platform, Callback callback) {
-        // 读取环境变量 DEEPSEEK_API_KEY
+    private void callDeepSeekAPI(String desc, String platform, Callback callback) {
         String apiKey = System.getenv("DEEPSEEK_API_KEY");
-        if (apiKey == null || apiKey.isEmpty()) {
-            // 模拟数据（若无API Key）
-            String mock = generateMockContent(description, platform);
-            callback.onResult(mock);
+        if (apiKey == null || apiKey.isBlank()) {
+            Platform.runLater(() -> callback.onResult(generateMockContent(desc, platform)));
             return;
         }
 
-        String prompt = buildPrompt(description, platform);
-        String apiUrl = "https://api.deepseek.com/v1/chat/completions";
-
-        // 构建请求 JSON
         JSONObject payload = new JSONObject();
         payload.put("model", "deepseek-chat");
-        payload.put("messages", new org.json.JSONArray()
-                .put(new JSONObject().put("role", "system").put("content", "你是校园周边种草文案专家，擅长用学生语气生成吸引人的文案和标签。"))
-                .put(new JSONObject().put("role", "user").put("content", prompt))
-        );
-        payload.put("temperature", 0.8);
+        payload.put("messages", new JSONArray()
+                .put(new JSONObject().put("role", "system").put("content", "你是校园周边种草文案专家，擅长用学生语气生成可直接发布的文案、短视频脚本和标签。"))
+                .put(new JSONObject().put("role", "user").put("content", buildPrompt(desc, platform))));
+        payload.put("temperature", 0.85);
 
-        HttpClient client = HttpClient.newHttpClient();
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(apiUrl))
+                .uri(URI.create("https://api.deepseek.com/v1/chat/completions"))
                 .header("Content-Type", "application/json")
                 .header("Authorization", "Bearer " + apiKey)
                 .POST(HttpRequest.BodyPublishers.ofString(payload.toString()))
                 .build();
 
-        CompletableFuture.supplyAsync(() -> {
-            try {
-                HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-                JSONObject json = new JSONObject(response.body());
-                String content = json.getJSONArray("choices")
-                        .getJSONObject(0)
-                        .getJSONObject("message")
-                        .getString("content");
-                return content;
-            } catch (Exception e) {
-                e.printStackTrace();
-                return "生成失败：" + e.getMessage();
+        CompletableFuture.supplyAsync(() -> sendRequest(request))
+                .thenAccept(result -> Platform.runLater(() -> callback.onResult(result)));
+    }
+
+    private String sendRequest(HttpRequest request) {
+        try {
+            HttpResponse<String> response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() >= 400) {
+                return generateMockContent(description, selectedPlatform) + "\n\n（线上接口返回异常，已使用本地备用内容。状态码：" + response.statusCode() + "）";
             }
-        }).thenAccept(result -> {
-            // 在 JavaFX 线程更新 UI
-            javafx.application.Platform.runLater(() -> callback.onResult(result));
-        });
+            JSONObject json = new JSONObject(response.body());
+            return json.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            return generateMockContent(description, selectedPlatform) + "\n\n（网络暂不可用，已使用本地备用内容：" + e.getMessage() + "）";
+        }
     }
 
     private String buildPrompt(String desc, String platform) {
-        String platformMap = switch (platform) {
-            case "小红书" -> "小红书平台，风格活泼、使用emoji，包含#校园美食等标签，字数100左右。";
-            case "大众点评" -> "大众点评平台，风格实用，强调性价比、位置、服务，适合学生党。";
-            case "抖音短视频" -> "抖音短视频脚本，分镜描述（0-3秒、3-10秒、10-15秒），包含画面和字幕建议。";
-            default -> "通用种草文案。";
-        };
-        return "根据以下菜品描述：" + desc + "，生成" + platformMap + "。直接输出文案内容，结尾附上相关话题标签（以#开头）。";
+        String manualDraft = manualDraftArea == null ? "" : manualDraftArea.getText().trim();
+        String modeInstruction = manualMode && !manualDraft.isEmpty()
+                ? "请基于这段用户草稿润色，不要丢失原意：" + manualDraft + "\n"
+                : "请从零生成内容。\n";
+        return modeInstruction
+                + "素材描述：" + desc + "\n"
+                + "补充卖点：" + (sellingPoints.isBlank() ? "未填写，请自行补足校园周边常见卖点" : sellingPoints) + "\n"
+                + "发布平台：" + platform + "\n"
+                + "文案语气：" + selectedTone + "\n"
+                + "目标人群：" + selectedAudience + "\n"
+                + "请输出 3 个不同方案，用“方案1：”“方案2：”“方案3：”分隔。每个方案包含标题、正文/脚本、行动号召和话题标签。";
     }
 
-    // Mock 数据（当没有 API Key 时使用）
     private String generateMockContent(String desc, String platform) {
-        return switch (platform) {
-            case "小红书" -> "北门新店人均15+铁板肥牛饭香晕我！\n谁还没冲学校北门新开的铁板肥牛饭！！平价大碗到感动哭学生党闭眼冲！肥牛给的巨多！铺满整整一层！\n#校园美食 #大学美食 #铁板肥牛饭 #平价美食 #学生党美食 #干饭人 #北门美食 #新店探店";
-            case "大众点评" -> "这家铁板肥牛饭真是学生党的福音！人均15元吃到撑，肥牛量足，米饭和汤无限续。位置在北门对面，很好找。老板热情，还会关心考试季加油。推荐给所有同学！";
-            case "抖音短视频" -> "0-3s：铁板滋滋特写+字幕“馋哭了”\n3-10s：堆满肥牛的镜头，配上“肉食者天堂”\n10-15s：展示店铺位置，加上定位贴纸，结尾老板微笑出镜。";
-            default -> "这道菜很美味，推荐大家来尝！";
-        };
+        String point = sellingPoints.isBlank() ? "人均友好、离校门近、下课就能冲" : sellingPoints;
+        if ("抖音短视频".equals(platform)) {
+            return "方案1：\n标题：下课 15 秒冲到的宝藏小店\n0-3s：门头和排队镜头，字幕“学校旁边又挖到一家！”\n3-10s：菜品特写，突出" + desc + "。\n10-20s：价格/位置/优惠信息：" + point + "。\n结尾：@饭搭子周末一起冲。\n#校园美食 #同城探店 #学生党\n\n"
+                    + "方案2：\n标题：学生党平价干饭路线\n镜头：宿舍出发→店门口→招牌菜拉近→空盘收尾。\n字幕：这家主打" + desc + "，重点是" + point + "。\n#大学生活 #平价美食 #校园周边\n\n"
+                    + "方案3：\n标题：别再只吃食堂了\n脚本：用第一人称试吃，先讲价格，再讲口味，最后给出适合人群：" + selectedAudience + "。\n#探店vlog #下课吃什么 #宝藏小店";
+        }
+        return "方案1：\n标题：" + selectedAudience + "快码住！学校旁边这家太会了\n正文：最近发现一家很适合下课冲的店，主打" + desc + "。亮点是" + point + "，整体是" + selectedTone + "，不想跑远又想吃点好的时候很合适。\n行动号召：收藏起来，下次和饭搭子一起去试试。\n#校园美食 #大学生探店 #校园周边\n\n"
+                + "方案2：\n标题：人均友好也能吃得很满足\n正文：如果你是" + selectedAudience + "，这家可以放进常去清单。" + desc + "，再加上" + point + "，属于路过会想二刷的类型。\n行动号召：评论区交出你的校园宝藏店。\n#学生党美食 #平价探店 #下课吃什么\n\n"
+                + "方案3：\n标题：今天不吃食堂，去学校旁边换换口味\n正文：这次种草的是" + desc + "。适合约饭、社团小聚，也适合一个人快速解决晚饭；卖点：" + point + "。\n行动号召：建议晚高峰前去，体验更好。\n#同城美食 #校园生活 #宝藏小店";
     }
 
-    // ---------- 辅助方法 ----------
-    private void showAlert(String msg) {
-        Alert alert = new Alert(Alert.AlertType.INFORMATION, msg);
-        alert.showAndWait();
+    private List<String> parseVariants(String text) {
+        String[] chunks = text.split("(?=方案[一二三123][:：])");
+        List<String> variants = new ArrayList<>();
+        for (String chunk : chunks) {
+            if (!chunk.isBlank()) {
+                variants.add(chunk.trim());
+            }
+        }
+        return variants;
+    }
+
+    private List<String> buildVariantNames(int count) {
+        List<String> names = new ArrayList<>();
+        for (int i = 1; i <= count; i++) {
+            names.add("方案 " + i);
+        }
+        return names;
+    }
+
+    private String extractTags(String content) {
+        StringBuilder tags = new StringBuilder();
+        for (String token : content.split("\\s+")) {
+            if (token.startsWith("#")) {
+                tags.append(token).append(" ");
+            }
+        }
+        return tags.toString().trim();
     }
 
     private void saveContentToFile() {
-        // 保存到用户目录下的 campus_ai_saved.txt
-        try (FileWriter fw = new FileWriter(System.getProperty("user.home") + "/campus_ai_saved.txt", true)) {
+        try (FileWriter fw = new FileWriter(new File(System.getProperty("user.home"), "campus_ai_saved.txt"), true)) {
+            fw.write("\n[" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")) + "] " + selectedPlatform + "\n");
             fw.write(generatedContent + "\n---\n");
         } catch (IOException e) {
-            e.printStackTrace();
+            showAlert("保存失败：" + e.getMessage());
         }
     }
 
-    private void downloadContent() {
-        FileChooser chooser = new FileChooser();
-        chooser.setInitialFileName("种草文案.txt");
-        File file = chooser.showSaveDialog(null);
-        if (file != null) {
-            try (FileWriter fw = new FileWriter(file)) {
-                fw.write(generatedContent);
-            } catch (IOException e) {
-                e.printStackTrace();
-            }
+    private void downloadPackage(Stage stage) {
+        DirectoryChooser chooser = new DirectoryChooser();
+        chooser.setTitle("选择下载目录");
+        File dir = chooser.showDialog(stage);
+        if (dir == null) {
+            return;
         }
+        Path packageDir = dir.toPath().resolve("校旁种草AI素材包_" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")));
+        try {
+            Files.createDirectories(packageDir.resolve("images"));
+            Files.writeString(packageDir.resolve("content.txt"), generatedContent);
+            Files.writeString(packageDir.resolve("brief.txt"), "平台：" + selectedPlatform + "\n语气：" + selectedTone + "\n人群：" + selectedAudience + "\n描述：" + description + "\n卖点：" + sellingPoints + "\n");
+            for (int i = 0; i < uploadedImages.size(); i++) {
+                File source = uploadedImages.get(i);
+                Files.copy(source.toPath(), packageDir.resolve("images").resolve((i + 1) + "_" + source.getName()), StandardCopyOption.REPLACE_EXISTING);
+            }
+            showAlert("下载完成：" + packageDir);
+        } catch (IOException e) {
+            showAlert("下载失败：" + e.getMessage());
+        }
+    }
+
+    private void copyToClipboard(String text) {
+        ClipboardContent content = new ClipboardContent();
+        content.putString(text == null ? "" : text);
+        Clipboard.getSystemClipboard().setContent(content);
+        showAlert("文案已复制到剪贴板");
+    }
+
+    private void showView(VBox view) {
+        root.getChildren().setAll(view);
+    }
+
+    private VBox createPage() {
+        VBox vbox = new VBox(16);
+        vbox.setPadding(new Insets(20));
+        vbox.setAlignment(Pos.TOP_CENTER);
+        return vbox;
+    }
+
+    private Label pageTitle(String text) {
+        Label label = new Label(text);
+        label.setWrapText(true);
+        label.setStyle("-fx-font-size: 18px; -fx-font-weight: bold;");
+        return label;
+    }
+
+    private Label sectionTitle(String text) {
+        Label label = new Label(text);
+        label.setStyle("-fx-font-size: 16px; -fx-font-weight: bold;");
+        return label;
+    }
+
+    private Label hint(String text) {
+        Label label = new Label(text);
+        label.setWrapText(true);
+        label.setStyle("-fx-font-size: 13px; -fx-text-fill: #6c757d;");
+        return label;
+    }
+
+    private Button primaryButton(String text, String color) {
+        Button button = new Button(text);
+        button.setStyle("-fx-background-color: " + color + "; -fx-text-fill: white; -fx-font-size: 15px;");
+        button.setPrefWidth(220);
+        return button;
+    }
+
+    private RadioButton platformRadio(String text, ToggleGroup group, boolean selected) {
+        RadioButton radioButton = new RadioButton(text);
+        radioButton.setToggleGroup(group);
+        radioButton.setSelected(selected);
+        return radioButton;
+    }
+
+    private VBox labeled(String label, Control control) {
+        Label title = new Label(label);
+        title.setStyle("-fx-font-size: 13px; -fx-font-weight: bold;");
+        VBox box = new VBox(6, title, control);
+        box.setMaxWidth(360);
+        return box;
+    }
+
+    private String shortName(String name, int maxLength) {
+        if (name.length() <= maxLength) {
+            return name;
+        }
+        return name.substring(0, maxLength - 3) + "...";
+    }
+
+    private void showAlert(String msg) {
+        Alert alert = new Alert(Alert.AlertType.INFORMATION, msg);
+        alert.showAndWait();
     }
 
     interface Callback {
